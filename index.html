@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>서울 시내버스 3D 시뮬레이터</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body { overflow: hidden; background: #111; font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; color: #fff; }
+    canvas { display: block; }
+
+    /* 상단 HUD */
+    #hud-top {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10;
+    }
+    .panel {
+      background: rgba(15, 20, 28, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 10px; padding: 10px 14px;
+      backdrop-filter: blur(6px);
+      pointer-events: auto;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.45);
+    }
+    .route-box { display: flex; align-items: center; gap: 8px; }
+    .route-badge {
+      background: #1a56db; color: #fff; font-weight: 800;
+      padding: 4px 10px; border-radius: 6px; font-size: 16px;
+      letter-spacing: 0.5px; border: 1px solid #60a5fa;
+    }
+    #route-input {
+      width: 90px; padding: 5px 8px; border-radius: 6px;
+      border: 1px solid #4b5563; background: #0f172a; color: #fde047;
+      font-weight: 700; font-size: 15px; text-align: center;
+      outline: none;
+    }
+    #route-input:focus { border-color: #fde047; }
+    button {
+      background: #2563eb; color: #fff; border: none; border-radius: 6px;
+      padding: 6px 10px; font-weight: 700; cursor: pointer; font-size: 12px;
+      transition: background 0.15s;
+    }
+    button:hover { background: #1d4ed8; }
+    button.toggle-btn { background: #374151; border: 1px solid #6b7280; }
+    button.toggle-btn.active { background: #059669; border-color: #34d399; }
+
+    /* 하단 계기판 HUD */
+    #hud-bottom {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 14px; align-items: center; z-index: 10;
+      pointer-events: none;
+    }
+    .gauge-card {
+      background: rgba(10, 14, 22, 0.86);
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 12px; padding: 10px 18px;
+      text-align: center; min-width: 110px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+    }
+    .gauge-label { font-size: 11px; color: #94a3b8; margin-bottom: 2px; }
+    .gauge-value { font-size: 26px; font-weight: 800; color: #38bdf8; font-variant-numeric: tabular-nums; }
+    .gear-value { color: #fde047; }
+    .door-closed { color: #f87171; }
+    .door-open { color: #4ade80; }
+
+    /* 조작 가이드 */
+    #controls-guide {
+      position: fixed; bottom: 14px; right: 14px;
+      font-size: 12px; line-height: 1.55; color: #cbd5e1;
+      max-width: 240px; z-index: 10;
+    }
+    #controls-guide kbd {
+      background: #1e293b; border: 1px solid #475569;
+      padding: 1px 5px; border-radius: 4px; color: #f8fafc; font-weight: 700;
+    }
+
+    /* 알림 메시지 */
+    #toast {
+      position: fixed; top: 78px; left: 50%; transform: translateX(-50%);
+      background: rgba(16, 185, 129, 0.92); color: #fff;
+      padding: 8px 18px; border-radius: 20px; font-weight: 700; font-size: 14px;
+      opacity: 0; transition: opacity 0.25s; pointer-events: none; z-index: 20;
+    }
+    #toast.show { opacity: 1; }
+  </style>
+  <!-- Three.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <!-- 상단 HUD -->
+  <div id="hud-top">
+    <div class="panel route-box">
+      <span class="route-badge" id="route-display">143</span>
+      <input type="text" id="route-input" maxlength="6" placeholder="노선번호" value="143" />
+      <button id="apply-route-btn">적용</button>
+    </div>
+
+    <div class="panel" style="display:flex; gap:8px; align-items:center;">
+      <span style="font-size:12px; color:#cbd5e1;">변속기:</span>
+      <button id="mode-auto-btn" class="toggle-btn active">자동 (AT)</button>
+      <button id="mode-manual-btn" class="toggle-btn">수동 (MT)</button>
+      <button id="door-btn" class="toggle-btn">문 열기/닫기 (O)</button>
+    </div>
+  </div>
+
+  <!-- 알림 토스트 -->
+  <div id="toast">정류장에 정차했습니다. [O] 키로 문을 여세요.</div>
+
+  <!-- 하단 계기판 -->
+  <div id="hud-bottom">
+    <div class="gauge-card">
+      <div class="gauge-label">속도 (KM/H)</div>
+      <div class="gauge-value" id="speed-display">0</div>
+    </div>
+    <div class="gauge-card">
+      <div class="gauge-label" id="gear-mode-label">기어 (자동)</div>
+      <div class="gauge-value gear-value" id="gear-display">D</div>
+    </div>
+    <div class="gauge-card">
+      <div class="gauge-label">승객 수</div>
+      <div class="gauge-value" id="passenger-display" style="color:#a78bfa;">8</div>
+    </div>
+    <div class="gauge-card">
+      <div class="gauge-label">출입문</div>
+      <div class="gauge-value door-closed" id="door-display" style="font-size:20px;">닫힘</div>
+    </div>
+  </div>
+
+  <!-- 조작 가이드 -->
+  <div id="controls-guide" class="panel">
+    <b>[운전 조작]</b><br />
+    <kbd>W</kbd>/<kbd>↑</kbd> 가속 &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> 브레이크/후진<br />
+    <kbd>A</kbd>/<kbd>D</kbd> 또는 <kbd>←</kbd>/<kbd>→</kbd> 핸들 조향<br />
+    <kbd>M</kbd> 자동/수동 변속 전환<br />
+    <kbd>E</kbd>/<kbd>Q</kbd> 수동 기어 올림/내림<br />
+    <kbd>O</kbd> 승객 출입문 열기/닫기<br />
+    <kbd>Space</kbd> 주차 브레이크
+  </div>
+
+  <script>
+    // ===== 1. 기본 3D 씬, 카메라, 렌더러 설정 =====
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87b5e5);
+    scene.fog = new THREE.FogExp2(0x87b5e5, 0.0032);
+
+    const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 600);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    // 조명 (유로트럭 스타일 자연광 + 햇빛 그림자)
+    const ambientLight = new THREE.AmbientLight(0xdce8f8, 0.65);
+    scene.add(ambientLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.15);
+    sunLight.position.set(80, 140, 60);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 350;
+    const d = 100;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // ===== 2. 서울 도심 도로 & 환경 생성 =====
+    const ROAD_LENGTH = 2400;
+    const ROAD_WIDTH = 22;
+
+    // 아스팔트 도로
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.85, metalness: 0.05 });
+    const roadGeo = new THREE.PlaneGeometry(ROAD_WIDTH, ROAD_LENGTH);
+    const road = new THREE.Mesh(roadGeo, roadMat);
+    road.rotation.x = -Math.PI / 2;
+    road.receiveShadow = true;
+    scene.add(road);
+
+    // 인도 (양쪽)
+    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9 });
+    [-1, 1].forEach(side => {
+      const sw = new THREE.Mesh(new THREE.BoxGeometry(8, 0.25, ROAD_LENGTH), sidewalkMat);
+      sw.position.set(side * (ROAD_WIDTH / 2 + 4), 0.125, 0);
+      sw.receiveShadow = true;
+      scene.add(sw);
+    });
+
+    // 중앙선 (노란색 실선 2줄)
+    const yellowMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    [-0.18, 0.18].forEach(offset => {
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.16, ROAD_LENGTH), yellowMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(offset, 0.02, 0);
+      scene.add(line);
+    });
+
+    // 흰색 점선 차선
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+    for (let z = -ROAD_LENGTH / 2; z < ROAD_LENGTH / 2; z += 14) {
+      [-5.5, 5.5].forEach(x => {
+        const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 6), whiteMat);
+        dash.rotation.x = -Math.PI / 2;
+        dash.position.set(x, 0.02, z);
+        scene.add(dash);
+      });
+    }
+
+    // 서울 스타일 고층 빌딩, 가로수, 가로등
+    const buildingColors = [0x475569, 0x334155, 0x64748b, 0x78716c, 0x3b4d63, 0x52525b];
+    const windowMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x1e3a8a, emissiveIntensity: 0.25, roughness: 0.2 });
+
+    for (let z = -1000; z <= 1000; z += 36) {
+      [-1, 1].forEach(side => {
+        // 빌딩
+        const h = 18 + Math.random() * 48;
+        const w = 14 + Math.random() * 10;
+        const bMat = new THREE.MeshStandardMaterial({
+          color: buildingColors[Math.floor(Math.random() * buildingColors.length)],
+          roughness: 0.65
+        });
+        const bldg = new THREE.Mesh(new THREE.BoxGeometry(w, h, 24), bMat);
+        bldg.position.set(side * (ROAD_WIDTH / 2 + 16 + Math.random() * 4), h / 2, z);
+        bldg.castShadow = true;
+        bldg.receiveShadow = true;
+        scene.add(bldg);
+
+        // 빌딩 유리창 띠
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 2.2, 22), windowMat);
+        strip.position.set(bldg.position.x, h * 0.65, z);
+        scene.add(strip);
+
+        // 가로등
+        if (Math.abs(z) % 72 === 0) {
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 8, 8), new THREE.MeshStandardMaterial({ color: 0x374151 }));
+          pole.position.set(side * (ROAD_WIDTH / 2 + 1.2), 4, z);
+          scene.add(pole);
+
+          const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.25, 0.5), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+          lamp.position.set(side * (ROAD_WIDTH / 2 + 0.4), 8, z);
+          scene.add(lamp);
+        }
+
+        // 가로수
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 3.2, 6), new THREE.MeshStandardMaterial({ color: 0x5c4033 }));
+        trunk.position.set(side * (ROAD_WIDTH / 2 + 3.2), 1.6, z + 16);
+        scene.add(trunk);
+
+        const leaves = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2), new THREE.MeshStandardMaterial({ color: 0x2f6b3a, roughness: 0.9 }));
+        leaves.position.set(side * (ROAD_WIDTH / 2 + 3.2), 4.2, z + 16);
+        leaves.castShadow = true;
+        scene.add(leaves);
+      });
+    }
+
+    // ===== 3. 버스 정류장 & 움직이는 승객 구현 =====
+    const busStops = [];
+    const passengers = [];
+    const STOP_POSITIONS_Z = [-80, -240, -400, -560, -720];
+
+    function createPassenger(x, z, shirtColor) {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.85, 0.28),
+        new THREE.MeshStandardMaterial({ color: shirtColor })
+      );
+      body.position.y = 0.95;
+      body.castShadow = true;
+      group.add(body);
+
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf1c27d })
+      );
+      head.position.y = 1.56;
+      group.add(head);
+
+      const legs = new THREE.Mesh(
+        new THREE.BoxGeometry(0.36, 0.52, 0.22),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b })
+      );
+      legs.position.y = 0.26;
+      group.add(legs);
+
+      group.position.set(x, 0.25, z);
+      group.userData = { state: 'waiting', bobPhase: Math.random() * Math.PI * 2, stopZ: z };
+      scene.add(group);
+      return group;
+    }
+
+    STOP_POSITIONS_Z.forEach((sz, idx) => {
+      // 정류장 쉘터
+      const shelter = new THREE.Group();
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.15, 7), new THREE.MeshStandardMaterial({ color: 0x1d4ed8 }));
+      roof.position.set(ROAD_WIDTH / 2 + 2.2, 2.9, sz);
+      roof.castShadow = true;
+      shelter.add(roof);
+
+      const backGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 2.6, 6.6),
+        new THREE.MeshStandardMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.45 })
+      );
+      backGlass.position.set(ROAD_WIDTH / 2 + 3.4, 1.5, sz);
+      shelter.add(backGlass);
+
+      // 정류장 표지판
+      const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.2), new THREE.MeshStandardMaterial({ color: 0xe2e8f0 }));
+      signPole.position.set(ROAD_WIDTH / 2 + 1.0, 1.6, sz + 3.8);
+      shelter.add(signPole);
+
+      const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 0.1), new THREE.MeshBasicMaterial({ color: 0x1a56db }));
+      signBoard.position.set(ROAD_WIDTH / 2 + 1.0, 3.1, sz + 3.8);
+      shelter.add(signBoard);
+
+      scene.add(shelter);
+      busStops.push({ z: sz, name: `서울중앙 ${idx + 1}정류장`, visited: false });
+
+      // 승객 3명 배치
+      const shirts = [0xef4444, 0xf59e0b, 0x10b981, 0x6366f1, 0xec4899];
+      for (let i = 0; i < 3; i++) {
+        const p = createPassenger(ROAD_WIDTH / 2 + 1.8 + (Math.random() * 0.8), sz - 2 + i * 2, shirts[(idx + i) % shirts.length]);
+        passengers.push(p);
+      }
+    });
+
+    // ===== 4. 서울 시내버스 (플레이어 3D 운전실 & 차체) =====
+    const bus = new THREE.Group();
+    bus.position.set(5.5, 0, 0);
+    scene.add(bus);
+
+    // 대시보드
+    const dashMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.6 });
+    const dashboard = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.72, 0.9), dashMat);
+    dashboard.position.set(0, 1.38, -1.85);
+    bus.add(dashboard);
+
+    // 운전대 (스티어링 휠)
+    const wheelGroup = new THREE.Group();
+    wheelGroup.position.set(-0.68, 1.72, -1.42);
+    wheelGroup.rotation.x = -0.38;
+    const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.032, 12, 32), new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.5 }));
+    wheelGroup.add(wheelRim);
+    const wheelCenter = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0x374151 }));
+    wheelCenter.rotation.x = Math.PI / 2;
+    wheelGroup.add(wheelCenter);
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.03), new THREE.MeshStandardMaterial({ color: 0x374151 }));
+    wheelGroup.add(spoke);
+    bus.add(wheelGroup);
+
+    // 버스 전면 A필러 & 지붕 프레임
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a });
+    [-1.32, 1.32].forEach(x => {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.8, 0.14), pillarMat);
+      pillar.position.set(x, 2.25, -2.18);
+      bus.add(pillar);
+    });
+    const topFrame = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.28, 0.3), pillarMat);
+    topFrame.position.set(0, 3.1, -2.15);
+    bus.add(topFrame);
+
+    // 버스 전면 노선번호 LED 전광판 (캔버스 텍스처)
+    const ledCanvas = document.createElement('canvas');
+    ledCanvas.width = 256;
+    ledCanvas.height = 64;
+    const ledCtx = ledCanvas.getContext('2d');
+    const ledTexture = new THREE.CanvasTexture(ledCanvas);
+
+    function updateLedTexture(routeText) {
+      ledCtx.fillStyle = '#050505';
+      ledCtx.fillRect(0, 0, 256, 64);
+      ledCtx.fillStyle = '#fde047';
+      ledCtx.font = 'bold 42px sans-serif';
+      ledCtx.textAlign = 'center';
+      ledCtx.textBaseline = 'middle';
+      ledCtx.fillText(`서울 ${routeText}`, 128, 34);
+      ledTexture.needsUpdate = true;
+    }
+    updateLedTexture('143');
+
+    const ledBoard = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.22),
+      new THREE.MeshBasicMaterial({ map: ledTexture })
+    );
+    ledBoard.position.set(0, 2.86, -1.98);
+    bus.add(ledBoard);
+
+    // 기어 레버 (운전실 오른쪽)
+    const gearStickGroup = new THREE.Group();
+    gearStickGroup.position.set(0.15, 1.55, -1.55);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.45), new THREE.MeshStandardMaterial({ color: 0x9ca3af }));
+    stick.position.y = 0.2;
+    gearStickGroup.add(stick);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.045), new THREE.MeshStandardMaterial({ color: 0x111827 }));
+    knob.position.y = 0.44;
+    gearStickGroup.add(knob);
+    bus.add(gearStickGroup);
+
+    // 1인칭 운전석 카메라를 버스 내부에 부착
+    camera.position.set(-0.68, 2.28, -0.78);
+    bus.add(camera);
+
+    // ===== 5. NPC 차량 생성 =====
+    const npcCars = [];
+    const carColors = [0xdc2626, 0xf8fafc, 0x0284c7, 0xf59e0b, 0x10b981, 0x4b5563];
+
+    function createNpcCar(laneX, startZ, dirZ, speed) {
+      const car = new THREE.Group();
+      const color = carColors[Math.floor(Math.random() * carColors.length)];
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.75, 4.3), new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.4 }));
+      body.position.y = 0.65;
+      body.castShadow = true;
+      car.add(body);
+
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.62, 2.2), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.2 }));
+      cabin.position.set(0, 1.3, -0.15);
+      car.add(cabin);
+
+      car.position.set(laneX, 0, startZ);
+      car.userData = { dirZ, speed };
+      scene.add(car);
+      return car;
+    }
+
+    // 맞은편 차선 & 같은 방향 차선 NPC 배치
+    for (let i = 0; i < 18; i++) {
+      const isOpposite = i % 2 === 0;
+      const laneX = isOpposite ? -2.8 - (i % 3 === 0 ? 5.2 : 0) : (i % 4 === 0 ? 2.4 : 8.2);
+      const startZ = -900 + i * 95;
+      const dirZ = isOpposite ? 1 : -1;
+      const speed = 10 + Math.random() * 11;
+      npcCars.push(createNpcCar(laneX, startZ, dirZ, speed));
+    }
+
+    // ===== 6. 차량 물리, 기어(수동/자동), 입력 상태 =====
+    const keys = {};
+    let speed = 0; // m/s (1 m/s = 3.6 km/h)
+    let steerAngle = 0;
+    let isManual = false;
+    let manualGear = 1; // -1: R, 0: N, 1~6: 1~6단
+    let doorOpen = false;
+    let passengerCount = 8;
+    let currentToastTimer = null;
+
+    const gearMaxSpeed = { '-1': -8, '0': 0, '1': 6.5, '2': 11, '3': 16, '4': 21, '5': 26, '6': 31 };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(currentToastTimer);
+      currentToastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    function setTransmission(manual) {
+      isManual = manual;
+      document.getElementById('mode-auto-btn').classList.toggle('active', !isManual);
+      document.getElementById('mode-manual-btn').classList.toggle('active', isManual);
+      document.getElementById('gear-mode-label').textContent = isManual ? '기어 (수동)' : '기어 (자동)';
+      showToast(isManual ? '수동(MT) 모드: E/Q 키로 변속하세요.' : '자동(AT) 모드로 전환되었습니다.');
+    }
+
+    function toggleDoor() {
+      if (Math.abs(speed) > 0.6) {
+        showToast('정차 후에만 출입문을 열 수 있습니다!');
+        return;
+      }
+      doorOpen = !doorOpen;
+      const doorEl = document.getElementById('door-display');
+      doorEl.textContent = doorOpen ? '열림' : '닫힘';
+      doorEl.className = 'gauge-value ' + (doorOpen ? 'door-open' : 'door-closed');
+      if (doorOpen) showToast('출입문이 열렸습니다. 승객이 탑승합니다.');
+    }
+
+    // 버튼 이벤트
+    document.getElementById('apply-route-btn').addEventListener('click', () => {
+      const val = document.getElementById('route-input').value.trim() || '143';
+      document.getElementById('route-display').textContent = val;
+      updateLedTexture(val);
+      showToast(`버스 노선 번호가 [${val}]번으로 변경되었습니다.`);
+    });
+    document.getElementById('mode-auto-btn').addEventListener('click', () => setTransmission(false));
+    document.getElementById('mode-manual-btn').addEventListener('click', () => setTransmission(true));
+    document.getElementById('door-btn').addEventListener('click', toggleDoor);
+
+    // 키보드 이벤트 (입력창에 포커스 있을 때는 게임 조작 무시)
+    window.addEventListener('keydown', (e) => {
+      if (document.activeElement === document.getElementById('route-input')) return;
+      const k = e.key.toLowerCase();
+      keys[k] = true;
+
+      if (k === 'm') setTransmission(!isManual);
+      if (k === 'o') toggleDoor();
+      if (isManual) {
+        if (k === 'e' && manualGear < 6) manualGear++;
+        if (k === 'q' && manualGear > -1) manualGear--;
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      keys[e.key.toLowerCase()] = false;
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ===== 7. 메인 게임 루프 =====
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      const accel = keys['w'] || keys['arrowup'];
+      const brake = keys['s'] || keys['arrowdown'];
+      const left = keys['a'] || keys['arrowleft'];
+      const right = keys['d'] || keys['arrowright'];
+      const handbrake = keys[' '];
+
+      // 조향
+      if (left) steerAngle = Math.min(steerAngle + dt * 2.2, 0.75);
+      else if (right) steerAngle = Math.max(steerAngle - dt * 2.2, -0.75);
+      else steerAngle *= Math.pow(0.08, dt);
+
+      wheelGroup.rotation.z = steerAngle * 2.1;
+
+      // 가속 및 변속 로직
+      if (doorOpen || handbrake) {
+        speed *= Math.pow(0.01, dt);
+        if (Math.abs(speed) < 0.1) speed = 0;
+      } else if (!isManual) {
+        // 자동 변속기
+        if (accel) speed = Math.min(speed + 8.5 * dt, 26);
+        else if (brake) speed = Math.max(speed - 12 * dt, -7);
+        else speed *= Math.pow(0.45, dt);
+      } else {
+        // 수동 변속기
+        const targetMax = gearMaxSpeed[String(manualGear)];
+        if (manualGear === 0) {
+          speed *= Math.pow(0.55, dt);
+        } else if (manualGear === -1) {
+          if (accel) speed = Math.max(speed - 6 * dt, targetMax);
+          else if (brake) speed *= Math.pow(0.05, dt);
+          else speed *= Math.pow(0.5, dt);
+        } else {
+          if (accel) {
+            if (speed < targetMax) speed += (11 - manualGear * 0.9) * dt;
+            else speed = targetMax;
+          } else if (brake) {
+            speed = Math.max(speed - 14 * dt, 0);
+          } else {
+            speed *= Math.pow(0.5, dt);
+          }
+        }
+      }
+
+      // 기어 레버 시각화
+      const gearDisplay = document.getElementById('gear-display');
+      if (!isManual) {
+        if (speed < -0.2) { gearDisplay.textContent = 'R'; gearStickGroup.rotation.x = 0.25; }
+        else if (Math.abs(speed) <= 0.2) { gearDisplay.textContent = 'N'; gearStickGroup.rotation.x = 0; }
+        else { gearDisplay.textContent = 'D'; gearStickGroup.rotation.x = -0.25; }
+      } else {
+        gearDisplay.textContent = manualGear === -1 ? 'R' : (manualGear === 0 ? 'N' : manualGear);
+        gearStickGroup.rotation.x = manualGear === -1 ? 0.28 : (manualGear === 0 ? 0 : -0.18 - manualGear * 0.03);
+      }
+
+      // 버스 이동 (전진은 -Z 방향)
+      if (Math.abs(speed) > 0.05) {
+        const turnFactor = speed > 0 ? 1 : -1;
+        bus.rotation.y += steerAngle * 0.45 * turnFactor * Math.min(Math.abs(speed) / 8, 1) * dt;
+      }
+      bus.position.x -= Math.sin(bus.rotation.y) * speed * dt;
+      bus.position.z -= Math.cos(bus.rotation.y) * speed * dt;
+
+      // 도로 경계 이탈 방지
+      bus.position.x = Math.max(-ROAD_WIDTH / 2 + 1.5, Math.min(ROAD_WIDTH / 2 - 1.5, bus.position.x));
+
+      // 무한 도로 루프 (앞으로 계속 달릴 수 있게)
+      if (bus.position.z < -850) {
+        bus.position.z = 50;
+        busStops.forEach(s => s.visited = false);
+      }
+
+      // 정류장 안내 & 승객 이동 애니메이션
+      busStops.forEach(stop => {
+        const dist = Math.abs(bus.position.z - stop.z);
+        if (dist < 10 && bus.position.x > 3 && !stop.visited && Math.abs(speed) < 1) {
+          if (!doorOpen) showToast(`${stop.name} 정차! [O] 키로 문을 여세요.`);
+          else {
+            stop.visited = true;
+            passengerCount += 2;
+            document.getElementById('passenger-display').textContent = passengerCount;
+            showToast(`${stop.name} 승객 탑승 완료! (+2명)`);
+          }
+        }
+      });
+
+      passengers.forEach(p => {
+        p.userData.bobPhase += dt * 4;
+        const nearBus = Math.abs(bus.position.z - p.userData.stopZ) < 14 && doorOpen;
+        if (nearBus && p.position.x > bus.position.x + 1.2) {
+          // 버스 쪽으로 걸어오는 승객
+          p.position.x -= dt * 2.2;
+          p.position.y = 0.25 + Math.abs(Math.sin(p.userData.bobPhase)) * 0.08;
+        } else {
+          p.position.y = 0.25;
+        }
+      });
+
+      // NPC 차량 이동
+      npcCars.forEach(car => {
+        car.position.z += car.userData.dirZ * car.userData.speed * dt;
+        if (car.position.z > 900) car.position.z = -900;
+        if (car.position.z < -900) car.position.z = 900;
+      });
+
+      // 속도 UI 업데이트
+      document.getElementById('speed-display').textContent = Math.round(Math.abs(speed) * 3.6);
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
